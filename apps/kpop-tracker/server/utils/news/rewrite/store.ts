@@ -454,6 +454,17 @@ export interface CandidateRow {
   publisherDomain: string | null
 }
 
+/** A single read avoids skipped or duplicated rows when publication changes the feed pages. */
+export async function listPublishedRewritesInWindow(since: string, until: string): Promise<NewsRewrite[]> {
+  const result = await getTursoClient().execute({
+    sql: `SELECT * FROM news_rewrites
+           WHERE status = 'published' AND published_at >= ? AND published_at < ?
+           ORDER BY published_at, id`,
+    args: [since, until],
+  })
+  return result.rows.map(row => rowToRewrite(row))
+}
+
 /**
  * Take one candidate per publisher in turn, so a single prolific outlet (or a
  * single content type) cannot fill the whole run.

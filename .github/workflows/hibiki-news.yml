@@ -1,0 +1,46 @@
+name: Hibiki News Manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'First edition date in WIB (YYYY-MM-DD)'
+        required: true
+        type: string
+        default: '2026-11-29'
+      end:
+        description: 'Last edition date in WIB (inclusive, defaults to first date)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.1.38'
+
+      - run: bun install --frozen-lockfile
+
+      - name: Export published news manifest
+        working-directory: apps/kpop-tracker
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          EDITION_START: ${{ inputs.start }}
+          EDITION_END: ${{ inputs.end }}
+        run: bun run scripts/run-hibiki-news.ts "$EDITION_START" "${EDITION_END:-$EDITION_START}"
+
+      - name: Upload manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: hibiki-news-manifest
+          path: apps/kpop-tracker/hibiki-news-output/hibiki-news-*.json
+          if-no-files-found: error
