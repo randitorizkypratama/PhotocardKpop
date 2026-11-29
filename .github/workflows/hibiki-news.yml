@@ -1,6 +1,8 @@
 name: Hibiki News
 
 on:
+  repository_dispatch:
+    types: [hibiki_news_published]
   workflow_dispatch:
     inputs:
       start:
@@ -20,10 +22,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: hibiki-news-${{ github.event.client_payload.week || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   manifest:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      ready: ${{ steps.edition.outputs.ready }}
+      fingerprint: ${{ steps.edition.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +49,35 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           EDITION_START: ${{ inputs.start }}
           EDITION_END: ${{ inputs.end }}
-        run: bun run scripts/run-hibiki-news.ts "$EDITION_START" "${EDITION_END:-$EDITION_START}"
+          HIBIKI_NEWS_RECAP_WEEK: ${{ github.event.client_payload.week }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = 'repository_dispatch' ]; then
+            test -n "$HIBIKI_NEWS_RECAP_WEEK"
+            EDITION_START="$HIBIKI_NEWS_RECAP_WEEK"
+            EDITION_END="$(TZ=Asia/Jakarta date +%F)"
+          fi
+          bun run scripts/run-hibiki-news.ts "$EDITION_START" "${EDITION_END:-$EDITION_START}"
+
+      - name: Check recap readiness
+        id: edition
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RECAP_WEEK: ${{ github.event.client_payload.week }}
+          RENDERER_HASH: ${{ hashFiles('tools/hibiki-news/index.tsx', 'tools/hibiki-news/prepare-episode.mjs', 'tools/hibiki-news/bun.lock', 'tools/hibiki-news/package.json') }}
+        run: |
+          if [ "$EVENT_NAME" != 'repository_dispatch' ]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          manifest=(apps/kpop-tracker/hibiki-news-output/hibiki-news-*.json)
+          if ! jq -e '[.stories[].group] | sort == ["Hearts2Hearts","IVE","aespa"]' "${manifest[0]}" >/dev/null; then
+            echo 'Waiting for all three recaps from this week to be published.'
+            exit 0
+          fi
+          fingerprint="$(jq -cS '.stories' "${manifest[0]}" | sha256sum | cut -d ' ' -f 1)"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+          echo "fingerprint=hibiki-${RECAP_WEEK}-${RENDERER_HASH}-${fingerprint}" >> "$GITHUB_OUTPUT"
 
       - name: Upload manifest
         uses: actions/upload-artifact@v4
@@ -50,7 +87,7 @@ jobs:
           if-no-files-found: error
 
   render:
-    if: inputs.render_video
+    if: needs.manifest.outputs.ready == 'true' && (github.event_name == 'repository_dispatch' || inputs.render_video)
     needs: manifest
     runs-on: windows-latest
     timeout-minutes: 40
@@ -58,25 +95,40 @@ jobs:
       run:
         working-directory: tools/hibiki-news
     steps:
+      - name: Check for already rendered edition
+        if: needs.manifest.outputs.fingerprint != ''
+        id: previous
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ needs.manifest.outputs.fingerprint }}
+          path: hibiki-render-complete
+          lookup-only: true
       - uses: actions/checkout@v4
+        if: steps.previous.outputs.cache-hit != 'true'
       - uses: actions/setup-node@v4
+        if: steps.previous.outputs.cache-hit != 'true'
         with:
           node-version: '22'
       - uses: oven-sh/setup-bun@v2
+        if: steps.previous.outputs.cache-hit != 'true'
         with:
           bun-version: '1.4.0'
       - uses: actions/download-artifact@v4
+        if: steps.previous.outputs.cache-hit != 'true'
         with:
           name: hibiki-news-manifest
           path: tools/hibiki-news/out/manifest
       - run: bun install --frozen-lockfile
+        if: steps.previous.outputs.cache-hit != 'true'
       - name: Check media tools
+        if: steps.previous.outputs.cache-hit != 'true'
         run: |
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
             choco install ffmpeg --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Generate narration and captions
+        if: steps.previous.outputs.cache-hit != 'true'
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: |
@@ -84,6 +136,7 @@ jobs:
           if ($manifests.Count -ne 1) { throw 'Expected exactly one edition manifest' }
           bun run prepare-episode $manifests[0].FullName out/episode.json
       - name: Render and verify MP4
+        if: steps.previous.outputs.cache-hit != 'true'
         run: |
           $publicDir = (Resolve-Path public).Path
           $renderArgs = @("--public-dir=$publicDir", '--concurrency=4')
@@ -101,6 +154,7 @@ jobs:
             throw 'Unexpected Hibiki News video format'
           }
       - name: Upload episode
+        if: steps.previous.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: hibiki-news-episode
@@ -109,3 +163,13 @@ jobs:
             tools/hibiki-news/out/episode.srt
             tools/hibiki-news/out/episode-sources.md
           if-no-files-found: error
+      - name: Mark successful render
+        if: steps.previous.outputs.cache-hit != 'true' && needs.manifest.outputs.fingerprint != ''
+        working-directory: .
+        run: Set-Content -LiteralPath hibiki-render-complete -Value 'uploaded'
+      - name: Save successful render marker
+        if: steps.previous.outputs.cache-hit != 'true' && needs.manifest.outputs.fingerprint != ''
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ needs.manifest.outputs.fingerprint }}
+          path: hibiki-render-complete

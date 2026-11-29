@@ -8,6 +8,7 @@ import {
 } from '../../../../utils/news/rewrite/store'
 import { MAX_DEK, MAX_TITLE, MIN_BODY, estimateReadingMinutes } from '../../../../utils/news/rewrite/parse'
 import { stripHtml } from '../../../../utils/news/text'
+import { dispatchHibikiRecap } from '../../../../utils/news/rewrite/dispatch-hibiki'
 
 /**
  * Admin review of an AI draft — the only way a rewrite ever becomes public.
@@ -62,7 +63,10 @@ export default defineEventHandler(async (event) => {
     if (!rewrite.title || !rewrite.bodyMarkdown.trim()) {
       throw createError({ statusCode: 400, statusMessage: 'Cannot publish an empty article' })
     }
-    await updateRewriteStatus({ id, status: 'published', note, reviewedBy: 0 })
+    if (rewrite.status !== 'published') {
+      await updateRewriteStatus({ id, status: 'published', note, reviewedBy: 0 })
+    }
+    if (rewrite.category === 'recap') await dispatchHibikiRecap(rewrite.slug)
   }
 
   const [updated, images, sources] = await Promise.all([

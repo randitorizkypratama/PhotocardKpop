@@ -52,7 +52,7 @@ function wave(pcm) {
 
 const edition = new Intl.DateTimeFormat('id-ID', {
   timeZone: 'Asia/Jakarta', day: 'numeric', month: 'long', year: 'numeric',
-}).format(new Date(manifest.window.until) - 1).toUpperCase();
+}).format(Math.max(...stories.map(story => Date.parse(story.publishedAt)))).toUpperCase();
 const props = {edition, stories: []};
 for (const story of stories) {
   console.log(`${story.group} · ${story.publishedAt} · ${story.title}`);
