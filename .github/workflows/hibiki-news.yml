@@ -1,4 +1,4 @@
-name: Hibiki News Manifest
+name: Hibiki News
 
 on:
   workflow_dispatch:
@@ -12,6 +12,10 @@ on:
         description: 'Last edition date in WIB (inclusive, defaults to first date)'
         required: false
         type: string
+      render_video:
+        description: 'Render MP4 using ElevenLabs and Remotion'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -43,4 +47,65 @@ jobs:
         with:
           name: hibiki-news-manifest
           path: apps/kpop-tracker/hibiki-news-output/hibiki-news-*.json
+          if-no-files-found: error
+
+  render:
+    if: inputs.render_video
+    needs: manifest
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: tools/hibiki-news
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: hibiki-news-manifest
+          path: tools/hibiki-news/out/manifest
+      - run: bun install --frozen-lockfile
+      - name: Check media tools
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Generate narration and captions
+        env:
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+        run: |
+          $manifests = @(Get-ChildItem out/manifest -Filter 'hibiki-news-*.json' -File)
+          if ($manifests.Count -ne 1) { throw 'Expected exactly one edition manifest' }
+          bun run prepare-episode $manifests[0].FullName out/episode.json
+      - name: Render and verify MP4
+        run: |
+          $publicDir = (Resolve-Path public).Path
+          $renderArgs = @("--public-dir=$publicDir", '--concurrency=4')
+          $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (Test-Path -LiteralPath $chrome) { $renderArgs += "--browser-executable=$chrome" }
+          bun run render-episode @renderArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ffmpeg -v error -xerror -i out/hibiki-news.mp4 -f null NUL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $media = ffprobe -v error -show_streams -of json out/hibiki-news.mp4 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $video = $media.streams | Where-Object codec_type -eq video
+          $audio = $media.streams | Where-Object codec_type -eq audio
+          if ($video.width -ne 1080 -or $video.height -ne 1920 -or $video.avg_frame_rate -ne '30/1' -or $video.codec_name -ne 'h264' -or $audio.codec_name -ne 'aac') {
+            throw 'Unexpected Hibiki News video format'
+          }
+      - name: Upload episode
+        uses: actions/upload-artifact@v4
+        with:
+          name: hibiki-news-episode
+          path: |
+            tools/hibiki-news/out/hibiki-news.mp4
+            tools/hibiki-news/out/episode.srt
+            tools/hibiki-news/out/episode-sources.md
           if-no-files-found: error

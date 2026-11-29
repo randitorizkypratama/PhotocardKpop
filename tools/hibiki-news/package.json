@@ -1,0 +1,19 @@
+{
+  "name": "hibiki-news-renderer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-episode": "node prepare-episode.mjs",
+    "render-episode": "remotion render index.tsx HibikiEpisode out/hibiki-news.mp4 --props=out/episode.json --gl=angle"
+  },
+  "dependencies": {
+    "@react-three/fiber": "9.8.2",
+    "@remotion/cli": "4.0.544",
+    "@remotion/three": "4.0.544",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.544",
+    "three": "0.187.0",
+    "zod": "4.6.7"
+  }
+}

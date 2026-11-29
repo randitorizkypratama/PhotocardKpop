@@ -54,13 +54,27 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 ## News
 
-- **One path.** `.github/workflows/news.yml` (Saturday `0 10 * * 6`) runs the harvest (`scripts/run-news-pipeline.ts`) **then** the Gemini rewrite/recap pass (`scripts/run-news-rewrite.ts`) in the same job. `.github/workflows/news-rewrite.yml` is manual-only (`workflow_dispatch`) for re-runs.
+- **One path.** `.github/workflows/news.yml` (Sunday 22:00 WIB, `0 15 * * 0` UTC) runs the harvest (`scripts/run-news-pipeline.ts`) **then** the Gemini rewrite/recap pass (`scripts/run-news-rewrite.ts`) in the same job. `.github/workflows/news-rewrite.yml` is manual-only (`workflow_dispatch`) for re-runs.
 - **Tables.** `news_articles` holds harvested rows plus the deterministic `verification_status`/`verification_score` — internal only now. `news_rewrites` holds the AI output; the pipeline writes `status = 'draft'` and only an admin `publish` (`POST /api/news/admin/rewrite/:id`, which also stamps `published_at`) makes a row `published`.
 - **Public surface.** `/news` + `/news/[slug]` read published rewrites via `/api/news/articles*`. The old `VERIFIED` tier was removed (`/news/verified`, `/api/news`, `/api/news/[id]`, `/api/news/sources`, `server/utils/news/feed.ts`) — verification still runs and its score is shown per draft in `/admin/news` as context, never as a publish gate.
 - **Admin.** `/admin/news` lists `draft` + `approved` rewrites (`listRewritesByStatuses`), each with the source article's status/score; actions are publish / approve / edit / reject.
 - **Secrets (GitHub Actions).** Required: `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`. Optional: `GEMINI_API_KEYS` (comma-separate keys; the rewrite step soft-skips when empty), `YOUTUBE_CHANNELS`, `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`.
 - **Official videos.** `YOUTUBE_CHANNELS=aespa:UC…,hearts2hearts:UC…,ive:UC…` (channel IDs, never display names) enables official-channel discovery through the public Atom feed (`adapters/youtubeRss.ts`) — **no API key, no quota**. MVs, teasers and Shorts all come through and are stored as `PENDING_VERIFICATION` articles with a video id, so they become normal AI-draft candidates; a published one embeds the player on `/news/[slug]` via the `video` field from `news_evidence.video_id`.
 - **Discovery quirks.** Bing News returns 0 items from GitHub runner IPs (the same feed works from a residential IP); Google News is robots-blocked. Korean outlet sitemaps (edaily, joongang, mydaily, sportchosun, xportsnews…) do the heavy lifting.
+
+## Hibiki News video
+
+- Run **Hibiki News** (`.github/workflows/hibiki-news.yml`) after publishing the three recaps from `/admin/news`. Enter the edition date or an inclusive date range in WIB. The manifest queries by publication time. The renderer selects the latest published rewrite per group in that window and requires all three groups.
+- The manifest job uses the existing `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` Actions secrets. The render job uses the `ELEVENLABS_API_KEY` Actions secret to synthesize Indonesian narration with the Harry preset. Turn off `render_video` for a manifest-only run.
+- `tools/hibiki-news` owns the Remotion and Three.js composition, Bun lockfile, and audio/caption preparation. It is separate from the Nuxt workspace and has no dependency on the local Kirou checkout. The Windows render job verifies a 1080 × 1920 H.264/AAC MP4 at 30 fps. The `hibiki-news-episode` artifact contains the MP4, SRT, and source list. TikTok upload is manual.
+- To render an exported manifest locally, run these commands from `tools/hibiki-news` with Node, Bun, FFmpeg, and `ELEVENLABS_API_KEY` already available in the environment.
+
+  ```powershell
+  bun install --frozen-lockfile
+  bun run prepare-episode <manifest.json> out/episode.json
+  $publicDir = (Resolve-Path public).Path
+  bun run render-episode "--public-dir=$publicDir"
+  ```
 
 ## Platform quirks
 
