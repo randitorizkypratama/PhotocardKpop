@@ -47,11 +47,7 @@ const emit = defineEmits<{
 
 const { t } = useLocale()
 
-const effectivePrice = computed(() => {
-  const discounted = Number(props.card.discounted_price) || 0
-  const price = Number(props.card.price) || 0
-  return discounted || price
-})
+const effectivePrice = computed(() => effectiveCardPrice(props.card.price, props.card.discounted_price))
 
 const showPromo = computed(() => {
   const discounted = Number(props.card.discounted_price) || 0

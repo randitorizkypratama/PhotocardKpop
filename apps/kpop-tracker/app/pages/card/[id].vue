@@ -237,7 +237,7 @@ const showRawType = computed(() => {
 
 const effectivePrice = computed(() => {
   if (!card.value) return 0
-  return Number(card.value.discounted_price) || Number(card.value.price) || 0
+  return effectiveCardPrice(card.value.price, card.value.discounted_price)
 })
 
 const typeLabel = computed(() => cardTypeLabel(card.value?.card_type))

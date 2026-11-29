@@ -28,8 +28,8 @@ const MOVERS_SQL = (direction: 'ASC' | 'DESC') => `
   ),
   delta AS (
     SELECT l.card_id,
-           CASE WHEN COALESCE(l.discounted_price, 0) > 0 THEN l.discounted_price ELSE l.price END AS cur,
-           CASE WHEN COALESCE(p.discounted_price, 0) > 0 THEN p.discounted_price ELSE p.price END AS prev
+           ${effectiveCardPriceSql('l.price', 'l.discounted_price')} AS cur,
+           ${effectiveCardPriceSql('p.price', 'p.discounted_price')} AS prev
     FROM snaps l
     JOIN snaps p ON p.card_id = l.card_id AND p.rn = l.rn + 1
     WHERE l.rn = 1

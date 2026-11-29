@@ -87,14 +87,10 @@ curl -X POST http://localhost:3000/api/init
 
 ### 5. Sync Cards
 
-```bash
-curl "http://localhost:3000/api/sync/group?group=IVE"
-curl "http://localhost:3000/api/sync/group?group=aespa"
-curl "http://localhost:3000/api/sync/group?group=Hearts2Hearts"
-```
-
-Sync labels each card by matching its name against the MusicBrainz discography for that group
-(the discography is fetched and cached automatically on first use).
+The [Pocamarket Daily Sync](.github/workflows/sync-pocamarket.yml) workflow runs
+daily at 17:00 UTC (00:00 WIB). To sync cards on demand, open the workflow in
+GitHub Actions and select **Run workflow**. It uses the repository secrets
+`TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
 
 ### 6. Start Development
 
@@ -124,8 +120,6 @@ bun run dev
 | GET | `/api/collection` | Get collection |
 | POST | `/api/collection` | Add to collection |
 | DELETE | `/api/collection/:id` | Remove from collection |
-| GET | `/api/sync/group` | Sync group to DB |
-| POST | `/api/cron/sync` | Daily cron sync (`Authorization: Bearer $CRON_SECRET`) |
 | POST | `/api/init` | Initialize database |
 
 ## Database

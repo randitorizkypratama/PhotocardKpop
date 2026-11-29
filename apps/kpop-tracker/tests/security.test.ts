@@ -45,11 +45,11 @@ describe('buildCardFilter', () => {
     expect(args.length).toBeGreaterThan(5)
   })
 
-  it('prices filter on the COALESCE(discounted, price) expression', () => {
+  it('filters on positive discounts and falls back to the regular price', () => {
     const { where } = buildCardFilter({ minPrice: 5 })
-    expect(where).toContain('COALESCE(last_discounted_price, last_price) >= ?')
+    expect(where).toContain('CASE WHEN last_discounted_price > 0 THEN last_discounted_price ELSE last_price END >= ?')
     const { where: desc } = buildCardFilter({ maxPrice: 5 })
-    expect(desc).toContain('COALESCE(last_discounted_price, last_price) <= ?')
+    expect(desc).toContain('CASE WHEN last_discounted_price > 0 THEN last_discounted_price ELSE last_price END <= ?')
   })
 
   it('builds a LIKE filter for stores with both spaced and joined variants', () => {

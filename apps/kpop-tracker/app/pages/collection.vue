@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Trash2, BookOpen, Heart, LockKeyhole } from 'lucide-vue-next'
+import { Trash2, BookOpen, Heart, LockKeyhole, Download } from 'lucide-vue-next'
 import { GROUPS, groupDot, formatUSD } from '@/lib/catalog'
 import { cardTypeLabel } from '@/lib/cardTypes'
+import { buildCollectionCsv } from '@/lib/collectionCsv'
 
 useHead({ title: 'My Collection — HIBIKISHOP PC' })
 useSeoMeta({
@@ -112,6 +113,18 @@ async function loadExchangeRates() {
 }
 
 const rate = computed(() => exchangeRates.value?.usd?.rate || 17800)
+
+function exportCollection() {
+  const csv = buildCollectionCsv(items.value, Number(rate.value))
+  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'hibikishop-collection.csv'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 // Unrealised gain: market value minus what was actually paid.
 //
@@ -320,6 +333,10 @@ const trendChangePct = computed(() => {
         <p class="eyebrow">{{ t('collection.eyebrow') }}</p>
         <h1 class="mt-1.5 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">{{ t('collection.title') }}</h1>
         <p class="mt-1.5 text-sm text-muted-foreground">{{ t('collection.desc') }}</p>
+        <Button v-if="user && items.length > 0" type="button" variant="outline" size="sm" class="mt-3" @click="exportCollection">
+          <Download class="mr-1.5 h-4 w-4" aria-hidden="true" />
+          {{ t('collection.exportCsv') }}
+        </Button>
       </div>
 
       <!-- Checking login state -->

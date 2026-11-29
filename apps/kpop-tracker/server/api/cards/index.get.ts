@@ -47,21 +47,7 @@ export default cachedEventHandler(
       maxPrice,
     })
 
-    let orderClause = 'ORDER BY last_wish_count DESC'
-    if (sort === 'price_asc') orderClause = 'ORDER BY COALESCE(last_discounted_price, last_price) ASC'
-    else if (sort === 'price_desc') orderClause = 'ORDER BY COALESCE(last_discounted_price, last_price) DESC'
-    else if (sort === 'name') orderClause = 'ORDER BY name ASC'
-    else if (sort === 'stock') orderClause = 'ORDER BY last_stocked_count DESC'
-    // Not updated_at. The daily cron computes one `now` for the whole run and
-    // writes it to every row it upserts, so after a full sync all 16567 cards
-    // share a single timestamp and this ordering was arbitrary — the table held
-    // only 5 distinct values, 16507 of them identical.
-    //
-    // Pocamarket ids ascend with listing time: measured across October, the id
-    // ranges of cards first seen on successive days never overlap
-    // (2026-10-01 511776..511974 … 2026-10-21 516923..517330), so id DESC means
-    // "most recently listed" and rides the primary key.
-    else if (sort === 'newest') orderClause = 'ORDER BY id DESC'
+    const orderClause = cardSortSql(sort)
 
     // COUNT and the page used to run back to back — two round trips to Turso
     // on every browse request. A batch is one round trip.
@@ -104,9 +90,7 @@ export default cachedEventHandler(
         const byCard = new Map<number, Array<{ rn: number, eff: number, at: string }>>()
         for (const row of history.rows) {
           const cardId = Number(row.card_id)
-          const discounted = row.discounted_price == null ? 0 : Number(row.discounted_price)
-          const price = Number(row.price) || 0
-          const entry = { rn: Number(row.rn), eff: discounted > 0 ? discounted : price, at: String(row.recorded_at) }
+          const entry = { rn: Number(row.rn), eff: effectiveCardPrice(row.price, row.discounted_price), at: String(row.recorded_at) }
           const list = byCard.get(cardId) ?? []
           list.push(entry)
           byCard.set(cardId, list)

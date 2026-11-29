@@ -285,7 +285,6 @@ async function onWishlist(id: number | string) {
               </span>
             </NuxtLink>
           </div>
-          </div><!-- end v-else -->
         </div>
       </section>
 

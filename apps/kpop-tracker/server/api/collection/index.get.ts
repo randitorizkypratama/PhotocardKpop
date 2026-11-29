@@ -35,7 +35,7 @@ export default defineEventHandler(async (event) => {
   let ownedWithoutCost = 0
 
   for (const row of rows) {
-    const price = (row.last_discounted_price as number) || (row.last_price as number) || 0
+    const price = effectiveCardPrice(row.last_price, row.last_discounted_price)
     if (row.status === 'owned') {
       totalOwnedValue += price
       const cost = row.bought_price

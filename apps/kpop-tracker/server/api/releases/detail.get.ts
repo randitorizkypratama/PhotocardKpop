@@ -56,8 +56,8 @@ export default cachedEventHandler(async (event) => {
       args: [group, releaseName],
     }),
     db.execute({
-      sql: `SELECT MIN(CASE WHEN COALESCE(last_discounted_price, last_price) > 0
-                            THEN COALESCE(last_discounted_price, last_price) END) as cheapest,
+      sql: `SELECT MIN(CASE WHEN ${lastCardPriceSql} > 0
+                            THEN ${lastCardPriceSql} END) as cheapest,
                    COUNT(DISTINCT member_name) as members
             FROM cards WHERE group_name = ? AND release_name = ?`,
       args: [group, releaseName],

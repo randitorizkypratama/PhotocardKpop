@@ -30,6 +30,13 @@ interface SyncSummary {
   } | null
 }
 
+interface ReleaseCoverage {
+  group: string
+  total: number
+  unlabeled: number
+  unmatched: number | null
+}
+
 // `fmt` is already this file's date formatter below; the number helper from
 // useLocale is aliased so both can be used without shadowing.
 const { t, fmt: fmtCount } = useLocale()
@@ -79,18 +86,20 @@ if (!user.value) await navigateTo('/login?next=/status')
 const panels = useAsyncData(
   'status:panels',
   async () => {
-    if (!isAdmin) return { summary: null, runs: [], errors: [] }
+    if (!isAdmin) return { summary: null, runs: [], errors: [], coverage: null }
 
-    const [statusRes, historyRes, errorRes] = await Promise.all([
+    const [statusRes, historyRes, errorRes, coverageRes] = await Promise.all([
       $fetch<{ success: boolean, data: SyncSummary }>('/api/sync/status', ssrOpts),
       $fetch<{ success: boolean, data: SyncRun[] }>('/api/sync/history', ssrOpts).catch(() => null),
       $fetch<{ success: boolean, data: ErrorRow[] }>('/api/errors', ssrOpts).catch(() => null),
+      $fetch<{ data: ReleaseCoverage[] }>('/api/sync/release-coverage', ssrOpts).catch(() => null),
     ])
 
     return {
       summary: statusRes?.success ? statusRes.data : null,
       runs: historyRes?.success ? historyRes.data || [] : [],
       errors: errorRes?.success ? errorRes.data || [] : [],
+      coverage: coverageRes?.data ?? null,
     }
   },
   { immediate: isAdmin },
@@ -100,6 +109,7 @@ const { data: panelsRes } = panels
 const summary = computed<SyncSummary | null>(() => panelsRes.value?.summary ?? null)
 const runs = computed<SyncRun[]>(() => panelsRes.value?.runs ?? [])
 const errors = computed<ErrorRow[]>(() => panelsRes.value?.errors ?? [])
+const coverage = computed(() => panelsRes.value?.coverage)
 const loading = computed(() => panels.pending.value)
 // One wave now, so the error panel's skeleton can retire with the rest instead
 // of tracking its own second request.
@@ -287,6 +297,31 @@ function duration(run: { started_at: string, finished_at: string | null }) {
             <p v-if="run.error" class="mt-2 break-words text-xs text-red-600 dark:text-red-400">{{ run.error }}</p>
           </li>
         </ul>
+      </section>
+
+      <section class="page-shell pb-10">
+        <h2 class="mb-3 text-lg font-semibold tracking-tight text-foreground sm:text-xl">{{ t('status.releaseCoverage') }}</h2>
+        <div v-if="coverage" class="overflow-x-auto rounded-xl border border-border">
+          <table class="w-full text-left text-sm">
+            <thead class="border-b border-border bg-muted/50 text-muted-foreground">
+              <tr>
+                <th scope="col" class="px-3 py-2">{{ t('status.coverageGroup') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('sync.cards') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('status.coverageUnlabeled') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('status.coverageUnmatched') }}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border">
+              <tr v-for="row in coverage" :key="row.group">
+                <th scope="row" class="px-3 py-2 font-medium">{{ row.group }}</th>
+                <td class="px-3 py-2 text-right tabular-nums">{{ fmtCount(row.total) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums">{{ fmtCount(row.unlabeled) }}</td>
+                <td class="px-3 py-2 text-right tabular-nums">{{ row.unmatched === null ? t('status.coverageNoDiscography') : fmtCount(row.unmatched) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else-if="!loading" class="text-sm text-muted-foreground">{{ t('status.coverageUnavailable') }}</p>
       </section>
 
       <section class="page-shell pb-10">

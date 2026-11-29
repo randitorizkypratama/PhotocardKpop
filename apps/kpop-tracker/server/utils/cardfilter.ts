@@ -1,4 +1,5 @@
 import { cardTypeSqlValues, parseStructuredSearch, storeLikePatterns } from './normalize'
+import { lastCardPriceSql } from './card-sort'
 
 export interface CardFilterInput {
   group?: string
@@ -63,7 +64,7 @@ export function buildCardFilter(input: CardFilterInput): { where: string, args: 
     conditions.push('release_name = ?')
     args.push(input.release)
   }
-  const priceExpr = 'COALESCE(last_discounted_price, last_price)'
+  const priceExpr = lastCardPriceSql
   if (input.minPrice !== undefined && !isNaN(input.minPrice)) {
     conditions.push(`${priceExpr} >= ?`)
     args.push(input.minPrice)

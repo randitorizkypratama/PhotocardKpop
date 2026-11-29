@@ -1,9 +1,8 @@
 import type { Client } from '@libsql/client'
 
 /**
- * Sync run log — one row per /api/cron/sync invocation. A row stuck in
- * "running" means the function was killed mid-sync (timeout), which is
- * otherwise invisible: the scheduler simply never finishes.
+ * Sync run log — one row per Pocamarket sync run. A row stuck in
+ * "running" indicates the job may have stopped before recording its result.
  */
 
 const CREATE_SQL = `
