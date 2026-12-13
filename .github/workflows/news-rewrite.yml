@@ -67,7 +67,8 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
 
-      - name: Run rewrite pipeline
+      - name: Delete unpublished AI drafts
+        if: ${{ !inputs.dry_run }}
         working-directory: apps/kpop-tracker
         env:
           # ── Required ───────────────────────────────────────────────────────
@@ -96,9 +97,4 @@ jobs:
           RECAP_ENABLED: 'true'
           RECAP_MIN_ARTICLES: '1'
 
-        run: |
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            bun run scripts/run-news-rewrite.ts --dry
-          else
-            bun run scripts/run-news-rewrite.ts
-          fi
+        run: bun run scripts/remove-unpublished-ai-drafts.ts
