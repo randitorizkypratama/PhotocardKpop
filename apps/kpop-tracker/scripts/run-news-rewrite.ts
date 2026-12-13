@@ -13,6 +13,9 @@
  *   TURSO_AUTH_TOKEN     (required)
  *   GEMINI_API_KEYS      (required) one or more keys, comma-separated
  *   GEMINI_MODEL         optional, defaults to a Flash model
+ *   RECAP_WEEK_END       optional ISO date (YYYY-MM-DD) — recap window ends at
+ *                        23:59:59.999 UTC on this date instead of now. Use
+ *                        this for manual re-runs that cover a past week.
  *   REWRITE_*            optional tuning knobs (see .env.example)
  *
  * Exit codes:
@@ -22,9 +25,28 @@
 
 import { runRewrite } from '../server/utils/news/rewrite/run'
 import { runWeeklyRecaps } from '../server/utils/news/rewrite/recap'
+import { recapWeekWindow } from '../server/utils/news/rewrite/digest'
 import { rewriteConfig, recapConfig } from '../server/utils/news/rewrite/config'
 
 const dryRun = process.argv.includes('--dry')
+
+// Optional: override the recap window end date for manual re-runs of past weeks.
+// RECAP_WEEK_END is a UTC calendar date in YYYY-MM-DD format.
+let recapWindowOverride: ReturnType<typeof recapWeekWindow> | undefined
+const recapWeekEndEnv = process.env.RECAP_WEEK_END?.trim()
+if (recapWeekEndEnv) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(recapWeekEndEnv)) {
+    console.error(`❌  RECAP_WEEK_END must be YYYY-MM-DD, got: ${recapWeekEndEnv}`)
+    process.exit(1)
+  }
+  // End of that day in UTC (23:59:59.999)
+  const endDate = new Date(`${recapWeekEndEnv}T23:59:59.999Z`)
+  if (isNaN(endDate.getTime()) || endDate.toISOString().slice(0, 10) !== recapWeekEndEnv) {
+    console.error(`❌  RECAP_WEEK_END is not a valid date: ${recapWeekEndEnv}`)
+    process.exit(1)
+  }
+  recapWindowOverride = recapWeekWindow(endDate)
+}
 
 if (!process.env.TURSO_DATABASE_URL) {
   console.error('❌  TURSO_DATABASE_URL is not set.')
@@ -53,17 +75,21 @@ function section(title: string) {
 section('News rewrite starting')
 log(`Model:      ${rewriteConfig().geminiModel}`)
 log(`Max/run:    ${process.env.REWRITE_MAX_PER_RUN ?? '5'}`)
-log(`Recap:      ${recapConfig().enabled ? 'on' : 'off'} (min ${process.env.RECAP_MIN_ARTICLES ?? '3'} artikel/artis/pekan)`)
+log(`Recap:      ${recapConfig().enabled ? 'on' : 'off'} (min ${process.env.RECAP_MIN_ARTICLES ?? '1'} artikel/artis/pekan)`)
 log(`Keys:       ${rewriteConfig().geminiApiKeys.length}`)
 log(`Dry run:    ${dryRun ? 'yes (nothing is written)' : 'no'}`)
+if (recapWindowOverride) {
+  log(`Recap win:  ${recapWindowOverride.startIso.slice(0, 10)} → ${recapWindowOverride.endIso.slice(0, 10)} (override via RECAP_WEEK_END=${recapWeekEndEnv})`)
+}
 
 let exitCode = 0
 
 try {
+  const recapNow = new Date()
   const summary = await runRewrite({ dryRun })
   // The weekly per-artist recap rides the same run: same keys, same model,
   // same review queue — it only changes how articles are grouped.
-  const recap = await runWeeklyRecaps({ dryRun })
+  const recap = await runWeeklyRecaps({ dryRun, now: recapNow, window: recapWindowOverride })
 
   section('Rewrite complete')
   log(`Status:      ${summary.status}`)
@@ -80,7 +106,7 @@ try {
   }
 
   section('Weekly recap')
-  log(`Window:      ${recap.window.weekKey} → ${recap.window.endIso.slice(0, 10)}`)
+  log(`Window:      ${recap.window.startIso} → ${recap.window.endIso}`)
   log(`Status:      ${recap.status}`)
   log(`Considered:  ${recap.considered} artis dengan cukup berita`)
   log(`Drafts:      ${recap.generated}`)
@@ -145,7 +171,7 @@ try {
       '',
       '| Field | Value |',
       '| --- | --- |',
-      `| window | ${recap.window.weekKey} → ${recap.window.endIso.slice(0, 10)} |`,
+      `| window | ${recap.window.startIso} → ${recap.window.endIso} |`,
       `| status | ${recap.status} |`,
       `| considered | ${recap.considered} |`,
       `| drafts | ${recap.generated} |`,

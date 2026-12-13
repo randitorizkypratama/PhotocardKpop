@@ -4,7 +4,7 @@ import {
   lastRewriteRun,
   listRewriteImages,
   listRewriteSources,
-  listRewritesByStatuses,
+  listRecapsByStatuses,
   rewriteCountsByStatus,
 } from '../../../utils/news/rewrite/store'
 import { newsConfig } from '../../../utils/news/config'
@@ -59,7 +59,7 @@ export default defineEventHandler(async (event) => {
  * edit without a second round trip. Bounded: a weekly run produces a handful.
  */
 async function loadDrafts(limit = 20) {
-  const drafts = await listRewritesByStatuses(['draft', 'approved'], limit)
+  const drafts = await listRecapsByStatuses(['draft', 'approved'], limit)
   const out = []
   for (const draft of drafts) {
     const [images, sources] = await Promise.all([

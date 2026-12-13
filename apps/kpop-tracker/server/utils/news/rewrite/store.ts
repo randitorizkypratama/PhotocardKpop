@@ -339,7 +339,7 @@ export type ReviewRewrite = NewsRewrite & { sourceStatus: string | null, sourceS
  * article's verification state rides along as reviewer context only; it never
  * gates anything.
  */
-export async function listRewritesByStatuses(statuses: RewriteStatus[], limit = 50): Promise<ReviewRewrite[]> {
+export async function listRecapsByStatuses(statuses: RewriteStatus[], limit = 50): Promise<ReviewRewrite[]> {
   if (statuses.length === 0) return []
   const db = getTursoClient()
   const placeholders = statuses.map(() => '?').join(', ')
@@ -347,7 +347,7 @@ export async function listRewritesByStatuses(statuses: RewriteStatus[], limit = 
     sql: `SELECT r.*, a.verification_status AS source_status, a.verification_score AS source_score
             FROM news_rewrites r
             LEFT JOIN news_articles a ON a.id = r.article_id
-           WHERE r.status IN (${placeholders})
+           WHERE r.category = 'recap' AND r.status IN (${placeholders})
            ORDER BY r.generated_at DESC LIMIT ?`,
     args: [...statuses, limit],
   })

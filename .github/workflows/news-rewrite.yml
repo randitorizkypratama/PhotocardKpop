@@ -1,18 +1,15 @@
-name: News Rewrite Run
+name: Regenerate Weekly News Recaps
 
-# Manual re-run of the AI pass over collected articles: Gemini writes Indonesian
-# fanbase-blog DRAFTS into Turso. Nothing is published by this workflow — an
-# admin reviews and approves every draft in /admin/news.
+# Gemini drafts one recap per group from articles already collected in Turso.
+# An admin reviews and publishes each recap from /admin/news.
 #
-# The weekly run no longer lives here: news.yml runs this same pass in the same
-# job, right after the harvest (see .github/workflows/news.yml). This workflow
-# is kept for on-demand re-runs.
+# The scheduled workflow in news.yml generates recaps after harvest.
 
 on:
   workflow_dispatch:
     inputs:
-      max_articles:
-        description: 'Override REWRITE_MAX_PER_RUN (default: 5)'
+      week_end:
+        description: 'Optional recap window end date (YYYY-MM-DD, UTC)'
         required: false
         default: ''
       dry_run:
@@ -25,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: news-rewrite-${{ github.event_name }}
+  group: weekly-news-recaps
   cancel-in-progress: false
 
 jobs:
@@ -40,8 +37,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          # Pin to a specific version that satisfies `engines.bun >= 1.1.0`.
-          bun-version: '1.1.38'
+          bun-version: '1.4.0'
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -76,10 +72,10 @@ jobs:
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
 
           # ── Optional overrides (workflow_dispatch) ─────────────────────────
-          REWRITE_MAX_PER_RUN: ${{ inputs.max_articles || '5' }}
+          RECAP_WEEK_END: ${{ inputs.week_end }}
 
           # ── Behaviour — kept in sync with .env.example defaults ────────────
-          REWRITE_ENABLED: 'true'
+          REWRITE_ENABLED: 'false'
           # The `-latest` alias tracks the current model: a pinned version
           # eventually answers 404 "no longer available". Lite is the default
           # because it answers in seconds where the full Flash tier can take a
