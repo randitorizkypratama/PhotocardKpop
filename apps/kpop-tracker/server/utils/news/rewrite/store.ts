@@ -500,12 +500,17 @@ export function interleaveByPublisher<T extends { publisherDomain: string | null
  * skipping anything that already has a live rewrite and anything whose last
  * attempt failed too recently to retry.
  */
-export async function listRewriteCandidates(limit: number, failedBefore: string): Promise<CandidateRow[]> {
+export async function listRewriteCandidates(limit: number, failedBefore: string, maxAgeDays = 8): Promise<CandidateRow[]> {
   const db = getTursoClient()
+  // When maxAgeDays is 0 the age filter is disabled (open-ended backlog mode).
+  const sinceIso = maxAgeDays > 0
+    ? iso(new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000))
+    : '1970-01-01T00:00:00.000Z'
   const result = await db.execute({
     sql: `SELECT a.id, a.artist_id, a.verification_status, a.verification_score, a.publisher_domain
           FROM news_articles a
           WHERE a.verification_status IN ('VERIFIED', 'PENDING_VERIFICATION')
+            AND COALESCE(a.published_at, a.first_discovered_at) >= ?
             AND NOT EXISTS (
               SELECT 1 FROM news_rewrites r
               WHERE r.article_id = a.id AND r.status IN ('draft', 'approved', 'published')
@@ -517,9 +522,7 @@ export async function listRewriteCandidates(limit: number, failedBefore: string)
           ORDER BY (a.verification_status = 'VERIFIED') DESC, a.verification_score DESC,
                    COALESCE(a.published_at, a.first_discovered_at) DESC
           LIMIT ?`,
-    // Ask wide, then interleave: the extra rows are what lets every publisher
-    // get a turn without losing score order inside each publisher.
-    args: [failedBefore, Math.max(limit * 4, limit)],
+    args: [sinceIso, failedBefore, Math.max(limit * 4, limit)],
   })
 
   const rows = (result.rows as unknown as Array<Record<string, unknown>>).map(row => ({

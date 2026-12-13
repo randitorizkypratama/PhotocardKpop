@@ -159,7 +159,7 @@ export async function runRewrite(options: RewriteRunOptions = {}): Promise<Rewri
   const logId = options.dryRun ? null : await store.beginRewriteLog(summary.startedAt)
 
   try {
-    const candidates = await store.listRewriteCandidates(limit, failedBefore)
+    const candidates = await store.listRewriteCandidates(limit, failedBefore, cfg.candidateMaxAgeDays)
     summary.candidates = candidates.length
     if (candidates.length === 0) summary.messages.push('no article is waiting to be rewritten')
 

@@ -59,6 +59,12 @@ export interface RewriteConfig {
   /** Largest amount of source text handed to the model (chars). */
   maxInputChars: number
   temperature: number
+  /**
+   * Only articles discovered within this many days are eligible for rewriting.
+   * Keeps the weekly run focused on fresh news and prevents old backlog from
+   * flooding the queue when the feature was previously disabled.
+   */
+  candidateMaxAgeDays: number
 }
 
 export function rewriteConfig(): RewriteConfig {
@@ -81,6 +87,9 @@ export function rewriteConfig(): RewriteConfig {
     retryFailedMs: intFromEnv('REWRITE_RETRY_FAILED_MS', 21600000, 3600000, 604800000),
     maxInputChars: intFromEnv('REWRITE_MAX_INPUT_CHARS', 6000, 500, 30000),
     temperature: numFromEnv('REWRITE_TEMPERATURE', 0.7, 0, 1),
+    // Default 8 days: covers the weekly run + a bit of slack for articles
+    // discovered late. Set to 0 to disable the age filter entirely.
+    candidateMaxAgeDays: intFromEnv('REWRITE_CANDIDATE_MAX_AGE_DAYS', 8, 0, 365),
   }
 }
 
@@ -107,7 +116,7 @@ export interface RecapConfig {
 export function recapConfig(): RecapConfig {
   return {
     enabled: boolFromEnv('RECAP_ENABLED', true),
-    minArticles: intFromEnv('RECAP_MIN_ARTICLES', 3, 1, 50),
+    minArticles: intFromEnv('RECAP_MIN_ARTICLES', 1, 1, 50),
     maxTopics: intFromEnv('RECAP_MAX_TOPICS', 6, 1, 12),
     maxPerTopic: intFromEnv('RECAP_MAX_PER_TOPIC', 4, 1, 10),
   }
