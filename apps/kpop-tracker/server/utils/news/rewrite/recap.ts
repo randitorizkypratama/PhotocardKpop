@@ -44,6 +44,8 @@ export interface RecapRunOptions {
   minArticles?: number
   /** Human label for the covered period ("Oktober 2026") used in prompt + title. */
   periodLabel?: string
+  includeAllSources?: boolean
+  extraArticles?: Record<string, RecapArticle[]>
 }
 
 export interface RecapRunSummary {
@@ -178,11 +180,14 @@ export async function runWeeklyRecaps(options: RecapRunOptions = {}): Promise<Re
       if (existing) {
         // A failed row holds nothing usable — clear it so this window can be
         // retried now instead of waiting for the next scheduled week.
-        await store.deleteRewrite(existing.id)
+        if (!options.dryRun) await store.deleteRewrite(existing.id)
         summary.messages.push(`${artistName}: clearing failed recap to retry`)
       }
 
-      const articles = await store.listRecapArticles(artistId, window.startIso, window.endIso)
+      const articles = [
+        ...await store.listRecapArticles(artistId, window.startIso, window.endIso),
+        ...(options.extraArticles?.[artistId] ?? []),
+      ]
       if (articles.length < minArticles) {
         summary.skipped += 1
         summary.messages.push(`${artistName}: only ${articles.length} article(s) in the window (need ${minArticles})`)
@@ -191,8 +196,8 @@ export async function runWeeklyRecaps(options: RecapRunOptions = {}): Promise<Re
 
       summary.considered += 1
       const topics = bucketRecapTopics(articles, {
-        maxTopics: recap.maxTopics,
-        maxPerTopic: recap.maxPerTopic,
+        maxTopics: options.includeAllSources ? Infinity : recap.maxTopics,
+        maxPerTopic: options.includeAllSources ? Infinity : recap.maxPerTopic,
       })
       const sources = recapSources(topics)
 

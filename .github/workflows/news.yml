@@ -102,8 +102,8 @@ jobs:
           NEWS_FETCH_TIMEOUT: '6000'
           NEWS_MAX_RETRIES: '1'
           NEWS_MAX_RESPONSE_BYTES: '1048576'
-          NEWS_MAX_AGE_DAYS: '7'
-          NEWS_DISCOVERY_CANDIDATES_PER_ARTIST: '30'
+          NEWS_MAX_AGE_DAYS: '8'
+          NEWS_DISCOVERY_CANDIDATES_PER_ARTIST: '60'
           NEWS_HOST_MIN_INTERVAL_MS: '1000'
           NEWS_HOST_COOLDOWN_MS: '60000'
           NEWS_SITEMAP_MAX_BYTES: '4194304'
@@ -142,10 +142,4 @@ jobs:
           REWRITE_TEMPERATURE: '0.7'
           RECAP_ENABLED: 'true'
           RECAP_MIN_ARTICLES: '1'
-        run: |
-          # A missing Gemini key must never fail the harvest that just succeeded.
-          if [ -z "${GEMINI_API_KEYS:-}" ]; then
-            echo "::warning::GEMINI_API_KEYS is not set — skipping the rewrite pass. Add it under Settings → Secrets and variables → Actions."
-            exit 0
-          fi
-          bun run scripts/run-news-rewrite.ts
+        run: bun run scripts/draft-december-recaps.ts
