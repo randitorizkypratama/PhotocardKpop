@@ -17,6 +17,11 @@ on:
   schedule:
     # Sunday 13:00 UTC = Sunday 20:00 WIB. GitHub may queue the run later.
     - cron: '0 13 * * 0'
+  # Triggered by the Vercel cron at /api/cron/news-dispatch so the run starts
+  # on time instead of waiting in GitHub's delayed schedule queue. The
+  # schedule above stays as a fallback (and is guarded against duplicates).
+  repository_dispatch:
+    types: [news_weekly]
   workflow_dispatch:
     inputs:
       max_articles:
@@ -38,8 +43,8 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    # Harvest (up to 15 minutes) followed by Gemini recaps.
-    timeout-minutes: 30
+    # Harvest (up to 15 minutes) followed by Gemini recaps (up to 3 attempts).
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -73,7 +78,20 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
 
+      - name: Skip duplicate delayed schedule run
+        id: guard
+        # A dispatch run at 20:00 WIB writes this week's recaps. If GitHub's
+        # fallback schedule arrives hours later (even past midnight UTC), it
+        # would derive a new week key and draft the same news twice — skip it.
+        if: github.event_name == 'schedule'
+        working-directory: apps/kpop-tracker
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: bun run scripts/recap-guard.ts
+
       - name: Run news pipeline
+        if: steps.guard.outputs.skip != 'true'
         working-directory: apps/kpop-tracker
         env:
           # ── Required database credentials ──────────────────────────────────
@@ -118,7 +136,10 @@ jobs:
         run: bun run scripts/run-news-pipeline.ts
 
       # Generate one Indonesian recap draft per group for the last seven days.
+      # Runs even if the harvest step failed, and retries transient Gemini
+      # errors so every group ends up summarised.
       - name: Generate Hearts2Hearts, IVE, and aespa recaps
+        if: ${{ !cancelled() && steps.guard.outputs.skip != 'true' }}
         working-directory: apps/kpop-tracker
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -136,4 +157,16 @@ jobs:
           REWRITE_TEMPERATURE: '0.7'
           RECAP_ENABLED: 'true'
           RECAP_MIN_ARTICLES: '1'
-        run: bun run scripts/run-news-rewrite.ts
+        run: |
+          for attempt in 1 2 3; do
+            echo "Recap attempt ${attempt}/3"
+            if bun run scripts/run-news-rewrite.ts; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "::warning::Recap attempt ${attempt} failed; retrying in 20s."
+              sleep 20
+            fi
+          done
+          echo "::error::Weekly recap failed after 3 attempts."
+          exit 1

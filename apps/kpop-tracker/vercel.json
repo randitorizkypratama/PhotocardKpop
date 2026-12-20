@@ -10,5 +10,10 @@
     "sizes": [320],
     "minimumCacheTTL": 31536000
   },
-  "crons": []
+  "crons": [
+    {
+      "path": "/api/cron/news-dispatch",
+      "schedule": "0 13 * * 0"
+    }
+  ]
 }

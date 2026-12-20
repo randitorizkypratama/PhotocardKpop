@@ -189,7 +189,9 @@ try {
   }
 
   const rewriteFailed = summary.status === 'error'
-  const recapFailed = recap.status === 'error'
+  // A partial recap still means at least one group was not summarised; exit
+  // non-zero so the workflow retries the missing/failed groups.
+  const recapFailed = recap.status === 'error' || recap.failed > 0
   if (rewriteFailed || recapFailed) {
     log('❌  A pass reported status=error — see details above.')
     exitCode = 1
