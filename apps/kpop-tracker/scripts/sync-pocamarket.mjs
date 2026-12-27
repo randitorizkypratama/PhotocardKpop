@@ -22,14 +22,15 @@ const appDir = join(__dirname, '..')
 
 // Only sync these 3 groups
 const GROUPS = ['IVE', 'aespa', 'Hearts2Hearts']
-// Pocamarket rate-limits bursts (HTTP 429). Keep batches small, pace them,
-// and retry with backoff instead of silently swallowing failed pages.
+// Pocamarket rate-limits bursts: observed HTTP 429 after ~100 requests/min,
+// with a lockout lasting ~5 minutes. Keep the sustained rate near ~50 req/min
+// and retry with long backoff instead of silently swallowing failed pages.
 const BATCH_SIZE = 3
-const BATCH_DELAY_MS = 500
+const BATCH_DELAY_MS = 2000
 const INTER_GROUP_DELAY_MS = 5000
-const MAX_FETCH_ATTEMPTS = 6
-const RETRY_BASE_MS = 3000
-const RETRY_MAX_MS = 60000
+const MAX_FETCH_ATTEMPTS = 8
+const RETRY_BASE_MS = 5000
+const RETRY_MAX_MS = 120000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
