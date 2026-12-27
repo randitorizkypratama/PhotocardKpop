@@ -22,7 +22,112 @@ const appDir = join(__dirname, '..')
 
 // Only sync these 3 groups
 const GROUPS = ['IVE', 'aespa', 'Hearts2Hearts']
-const BATCH_SIZE = 10
+// Pocamarket rate-limits bursts (HTTP 429). Keep batches small, pace them,
+// and retry with backoff instead of silently swallowing failed pages.
+const BATCH_SIZE = 3
+const BATCH_DELAY_MS = 500
+const INTER_GROUP_DELAY_MS = 5000
+const MAX_FETCH_ATTEMPTS = 6
+const RETRY_BASE_MS = 3000
+const RETRY_MAX_MS = 60000
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function parseRetryAfter(value) {
+  if (!value) return null
+  const seconds = Number(value)
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 120000)
+  const when = Date.parse(value)
+  if (Number.isFinite(when)) return Math.min(Math.max(0, when - Date.now()), 120000)
+  return null
+}
+
+function describeFetchFailure(item) {
+  if (item.status === 0) return `network error${item.error ? `: ${item.error}` : ''}`
+  if (item.status === 429) return 'HTTP 429 (rate limited)'
+  if (item.ok && !item.json) return 'non-JSON response'
+  if (item.ok && item.json && item.json.success === false) return 'API success=false'
+  return `HTTP ${item.status}`
+}
+
+/**
+ * Fetch one batch of search pages from inside the authenticated browser page.
+ * Retries rate-limited / transient failures with exponential backoff (honoring
+ * Retry-After), and throws when a page still cannot be fetched so the group is
+ * reported as failed instead of silently truncated.
+ */
+async function fetchBatchWithRetry(page, group, pages) {
+  let pending = [...pages]
+  const dataByPage = new Map()
+
+  for (let attempt = 1; pending.length > 0; attempt++) {
+    const fetched = await page.evaluate(async ({ g, pageNumbers }) => {
+      return Promise.all(pageNumbers.map(async (p) => {
+        try {
+          const res = await fetch(`https://pocamarket.com/apis/card/gb/v2/search?q=${encodeURIComponent(g)}&page=${p}`)
+          let json = null
+          try { json = await res.json() } catch { json = null }
+          return {
+            page: p,
+            ok: res.ok,
+            status: res.status,
+            retryAfter: res.headers.get('retry-after'),
+            json,
+          }
+        } catch (err) {
+          return {
+            page: p,
+            ok: false,
+            status: 0,
+            retryAfter: null,
+            json: null,
+            error: String(err?.message || err),
+          }
+        }
+      }))
+    }, { g: group, pageNumbers: pending })
+
+    const retryPages = []
+    let retryReason = ''
+    let waitFromHeader = 0
+
+    for (const item of fetched) {
+      if (item.ok && item.json?.success && Array.isArray(item.json?.data?.results)) {
+        dataByPage.set(item.page, item.json.data)
+        continue
+      }
+      const reason = describeFetchFailure(item)
+      const retryable = item.status === 0 ||
+        item.status === 403 ||
+        item.status === 408 ||
+        item.status === 429 ||
+        item.status >= 500 ||
+        item.ok
+      if (!retryable) {
+        throw new Error(`Failed to fetch page ${item.page}: ${reason}`)
+      }
+      if (!retryReason) retryReason = reason
+      retryPages.push(item.page)
+      const headerWait = parseRetryAfter(item.retryAfter)
+      if (headerWait != null) waitFromHeader = Math.max(waitFromHeader, headerWait)
+    }
+
+    if (retryPages.length === 0) break
+
+    if (attempt >= MAX_FETCH_ATTEMPTS) {
+      const listed = retryPages.slice(0, 5).join(', ') + (retryPages.length > 5 ? ', ...' : '')
+      throw new Error(`Failed to fetch page(s) ${listed} after ${attempt} attempts: ${retryReason}`)
+    }
+
+    const backoff = Math.min(RETRY_BASE_MS * 2 ** (attempt - 1), RETRY_MAX_MS)
+    const wait = Math.max(backoff, waitFromHeader) + Math.round(Math.random() * 1000)
+    console.warn(`[${group}] page(s) ${retryPages.join(', ')} failed (${retryReason}); retrying in ${(wait / 1000).toFixed(1)}s (attempt ${attempt + 1}/${MAX_FETCH_ATTEMPTS})`)
+    await sleep(wait)
+    pending = retryPages
+  }
+
+  return dataByPage
+}
 
 function loadEnv() {
   const env = {}
@@ -277,23 +382,19 @@ async function run() {
 
     const now = new Date().toISOString()
 
-    for (const group of GROUPS) {
+    for (const [groupIndex, group] of GROUPS.entries()) {
+      if (groupIndex > 0) await sleep(INTER_GROUP_DELAY_MS)
       console.log(`\nFetching ${group}...`)
+      let totalSynced = 0
       try {
-        const firstPage = await page.evaluate(async (g) => {
-          const r = await fetch(`https://pocamarket.com/apis/card/gb/v2/search?q=${encodeURIComponent(g)}&page=1`)
-          return { ok: r.ok, status: r.status, json: await r.json() }
-        }, group)
+        const firstPage = await fetchBatchWithRetry(page, group, [1])
+        const firstData = firstPage.get(1)
+        if (!firstData) throw new Error('Failed to fetch first page')
 
-        if (!firstPage.ok || !firstPage.json?.success) {
-          throw new Error(`Failed to fetch first page (status ${firstPage.status})`)
-        }
+        const totalCards = Number(firstData.count) || 0
+        const totalPages = Math.max(1, Math.ceil(totalCards / 20))
 
-        const totalCards = firstPage.json.data.count
-        const totalPages = Math.ceil(totalCards / 20)
-        let totalSynced = 0
-
-        const firstMapped = mapCards(firstPage.json.data.results, group)
+        const firstMapped = mapCards(firstData.results || [], group)
         await batchUpsert(firstMapped, now)
         totalSynced += firstMapped.length
         console.log(`[${group}] Page 1/${totalPages} synced (${firstMapped.length} cards)`)
@@ -303,21 +404,12 @@ async function run() {
           const pagesToFetch = []
           for (let p = startPage; p <= endPage; p++) pagesToFetch.push(p)
 
-          const pageResults = await page.evaluate(async ({ g, pages }) => {
-            const promises = pages.map(async (p) => {
-              try {
-                const res = await fetch(`https://pocamarket.com/apis/card/gb/v2/search?q=${encodeURIComponent(g)}&page=${p}`)
-                if (!res.ok) return []
-                const data = await res.json()
-                return data.success ? data.data.results : []
-              } catch {
-                return []
-              }
-            })
-            return Promise.all(promises)
-          }, { g: group, pages: pagesToFetch })
-
-          const allCards = pageResults.flat()
+          const pageData = await fetchBatchWithRetry(page, group, pagesToFetch)
+          const allCards = []
+          for (let p = startPage; p <= endPage; p++) {
+            const data = pageData.get(p)
+            if (data?.results) allCards.push(...data.results)
+          }
           if (allCards.length > 0) {
             const mapped = mapCards(allCards, group)
             await batchUpsert(mapped, now)
@@ -326,13 +418,17 @@ async function run() {
 
           console.log(`[${group}] Pages ${startPage}-${endPage}/${totalPages} synced. Total so far: ${totalSynced}`)
           // Polite delay
-          await new Promise(r => setTimeout(r, 500))
+          await sleep(BATCH_DELAY_MS)
+        }
+
+        if (totalCards > 0 && totalSynced < totalCards) {
+          console.warn(`[${group}] Warning: synced ${totalSynced} of ${totalCards} reported cards`)
         }
 
         results.push({ group, success: true, totalSynced, totalCards, pages: totalPages })
       } catch (err) {
         console.error(`[${group}] Error: ${err.message}`)
-        results.push({ group, success: false, error: err.message })
+        results.push({ group, success: false, error: err.message, totalSynced })
       }
     }
 
@@ -346,13 +442,14 @@ async function run() {
     })
 
     console.log(`\nSync finished with status: ${finalStatus}. Total synced: ${totalSynced}`)
+    if (finalStatus !== 'ok') process.exitCode = 1
   } catch (error) {
     console.error('Fatal sync error:', error)
     await db.execute({
       sql: `UPDATE sync_log SET finished_at = ?, status = 'error', error = ? WHERE id = ?`,
       args: [new Date().toISOString(), error?.message || String(error), logId],
     })
-    process.exit(1)
+    process.exitCode = 1
   } finally {
     if (browser) await browser.close()
   }
