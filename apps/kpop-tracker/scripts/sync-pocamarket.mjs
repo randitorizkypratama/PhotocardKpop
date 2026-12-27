@@ -23,16 +23,52 @@ const appDir = join(__dirname, '..')
 // Only sync these 3 groups
 const GROUPS = ['IVE', 'aespa', 'Hearts2Hearts']
 // Pocamarket rate-limits bursts: observed HTTP 429 after ~100 requests/min,
-// with a lockout lasting ~5 minutes. Keep the sustained rate near ~50 req/min
-// and retry with long backoff instead of silently swallowing failed pages.
+// with a lockout lasting ~5 minutes. Stay well below that rate, retry with
+// long backoff, and take a long rest every N pages so every sync finishes.
 const BATCH_SIZE = 3
 const BATCH_DELAY_MS = 2000
+const PAGES_PER_CHUNK = 100
+const CHUNK_PAUSE_MS = 10 * 60 * 1000
 const INTER_GROUP_DELAY_MS = 5000
 const MAX_FETCH_ATTEMPTS = 8
 const RETRY_BASE_MS = 5000
 const RETRY_MAX_MS = 120000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+let pagesSincePause = 0
+
+/** Load pocamarket.com in the browser page and wait for the bot checkpoint to clear. */
+async function clearCheckpoint(page) {
+  console.log('Navigating to pocamarket.com to clear security checkpoint...')
+  await page.goto('https://pocamarket.com/', { waitUntil: 'domcontentloaded', timeout: 45000 })
+
+  for (let i = 0; i < 15; i++) {
+    const title = await page.title()
+    if (!title.includes('Security Checkpoint')) {
+      console.log(`Passed checkpoint: "${title}"`)
+      return
+    }
+    await page.mouse.move(100 + i * 20, 150 + i * 10)
+    await sleep(1000)
+  }
+  throw new Error('Still on Pocamarket Security Checkpoint')
+}
+
+/** Rest 10 minutes after every PAGES_PER_CHUNK pages to let the rate window reset. */
+async function pauseBetweenChunks(page) {
+  if (pagesSincePause < PAGES_PER_CHUNK) return
+  pagesSincePause = 0
+  console.log(`[pace] ${PAGES_PER_CHUNK} pages fetched — pausing ${CHUNK_PAUSE_MS / 60000} min before continuing...`)
+  await sleep(CHUNK_PAUSE_MS)
+  console.log('[pace] Resuming after pause')
+  // The security-checkpoint session may expire while idle.
+  try {
+    await clearCheckpoint(page)
+  } catch (err) {
+    console.warn(`[pace] Could not refresh checkpoint after pause: ${err.message}`)
+  }
+}
 
 function parseRetryAfter(value) {
   if (!value) return null
@@ -124,6 +160,14 @@ async function fetchBatchWithRetry(page, group, pages) {
     const wait = Math.max(backoff, waitFromHeader) + Math.round(Math.random() * 1000)
     console.warn(`[${group}] page(s) ${retryPages.join(', ')} failed (${retryReason}); retrying in ${(wait / 1000).toFixed(1)}s (attempt ${attempt + 1}/${MAX_FETCH_ATTEMPTS})`)
     await sleep(wait)
+    // A 403 / HTML response usually means the checkpoint session expired.
+    if (/non-JSON|HTTP 403/.test(retryReason)) {
+      try {
+        await clearCheckpoint(page)
+      } catch (err) {
+        console.warn(`[${group}] Checkpoint refresh failed: ${err.message}`)
+      }
+    }
     pending = retryPages
   }
 
@@ -367,19 +411,7 @@ async function run() {
       Object.defineProperty(navigator, 'webdriver', { get: () => undefined })
     })
 
-    console.log('Navigating to pocamarket.com to clear security checkpoint...')
-    await page.goto('https://pocamarket.com/', { waitUntil: 'domcontentloaded', timeout: 45000 })
-
-    // Check challenge
-    for (let i = 0; i < 15; i++) {
-      const title = await page.title()
-      if (!title.includes('Security Checkpoint')) {
-        console.log(`Passed checkpoint: "${title}"`)
-        break
-      }
-      await page.mouse.move(100 + i * 20, 150 + i * 10)
-      await new Promise(r => setTimeout(r, 1000))
-    }
+    await clearCheckpoint(page)
 
     const now = new Date().toISOString()
 
@@ -388,7 +420,9 @@ async function run() {
       console.log(`\nFetching ${group}...`)
       let totalSynced = 0
       try {
+        await pauseBetweenChunks(page)
         const firstPage = await fetchBatchWithRetry(page, group, [1])
+        pagesSincePause += 1
         const firstData = firstPage.get(1)
         if (!firstData) throw new Error('Failed to fetch first page')
 
@@ -405,7 +439,9 @@ async function run() {
           const pagesToFetch = []
           for (let p = startPage; p <= endPage; p++) pagesToFetch.push(p)
 
+          await pauseBetweenChunks(page)
           const pageData = await fetchBatchWithRetry(page, group, pagesToFetch)
+          pagesSincePause += pagesToFetch.length
           const allCards = []
           for (let p = startPage; p <= endPage; p++) {
             const data = pageData.get(p)

@@ -136,9 +136,10 @@ const syncedLabel = computed(() => formatStamp(lastSynced.value))
 
 /**
  * Only surfaces *problems*: a failed/partial run, or one stuck in "running"
- * for over 15 minutes (function killed mid-sync). Healthy runs keep the
- * normal green badge.
+ * well past the workflow's 180-minute timeout (the script intentionally pauses
+ * 10 minutes every 100 pages, so a healthy run lasts ~90-110 minutes).
  */
+const STUCK_AFTER_MS = 195 * 60 * 1000
 const syncIssue = computed<{ level: 'error' | 'warn', text: string, title: string } | null>(() => {
   const run = lastRun.value
   if (!run) return null
@@ -152,7 +153,7 @@ const syncIssue = computed<{ level: 'error' | 'warn', text: string, title: strin
   }
   if (run.status === 'running') {
     const started = new Date(run.started_at).getTime()
-    if (Number.isFinite(started) && Date.now() - started > 15 * 60 * 1000) {
+    if (Number.isFinite(started) && Date.now() - started > STUCK_AFTER_MS) {
       return { level: 'error', text: `${t('sync.stuck')} ${formatStamp(run.started_at)}`, title: detail }
     }
   }

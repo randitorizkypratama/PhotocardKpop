@@ -16,7 +16,8 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Sync takes ~90-110 min with the 10-minute rate-limit pauses.
+    timeout-minutes: 180
 
     steps:
       - uses: actions/checkout@v4
