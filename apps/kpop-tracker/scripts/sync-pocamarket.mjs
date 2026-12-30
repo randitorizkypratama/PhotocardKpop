@@ -20,23 +20,29 @@ import { fileURLToPath } from 'node:url'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const appDir = join(__dirname, '..')
 
-// Only sync these 3 groups
-const GROUPS = ['IVE', 'aespa', 'Hearts2Hearts']
-// Pocamarket rate-limits bursts: observed HTTP 429 after ~100 requests/min,
-// with a lockout lasting ~5 minutes. Stay well below that rate, retry with
-// long backoff, and take a long rest every N pages so every sync finishes.
+// Sync order: IVE → Hearts2Hearts → aespa, with a long cool-down between groups.
+const GROUPS = ['IVE', 'Hearts2Hearts', 'aespa']
+// Pocamarket (Vercel) challenges bursts of requests, so keep the pace low,
+// retry with long backoff, rest after a random 50-80 page chunk, and leave a
+// 30-minute gap between groups.
 const BATCH_SIZE = 3
 const BATCH_DELAY_MS = 2000
-const PAGES_PER_CHUNK = 100
+const CHUNK_MIN_PAGES = 50
+const CHUNK_MAX_PAGES = 80
 const CHUNK_PAUSE_MS = 10 * 60 * 1000
-const INTER_GROUP_DELAY_MS = 5000
+const INTER_GROUP_DELAY_MS = 30 * 60 * 1000
 const MAX_FETCH_ATTEMPTS = 8
 const RETRY_BASE_MS = 5000
 const RETRY_MAX_MS = 120000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+function randomChunkSize() {
+  return CHUNK_MIN_PAGES + Math.floor(Math.random() * (CHUNK_MAX_PAGES - CHUNK_MIN_PAGES + 1))
+}
+
 let pagesSincePause = 0
+let pagesUntilPause = randomChunkSize()
 
 /** Load pocamarket.com in the browser page and wait for the bot checkpoint to clear. */
 async function clearCheckpoint(page) {
@@ -55,11 +61,13 @@ async function clearCheckpoint(page) {
   throw new Error('Still on Pocamarket Security Checkpoint')
 }
 
-/** Rest 10 minutes after every PAGES_PER_CHUNK pages to let the rate window reset. */
+/** Rest 10 minutes after a random 50-80 page chunk to let the rate window reset. */
 async function pauseBetweenChunks(page) {
-  if (pagesSincePause < PAGES_PER_CHUNK) return
+  if (pagesSincePause < pagesUntilPause) return
+  const chunkFetched = pagesSincePause
   pagesSincePause = 0
-  console.log(`[pace] ${PAGES_PER_CHUNK} pages fetched — pausing ${CHUNK_PAUSE_MS / 60000} min before continuing...`)
+  pagesUntilPause = randomChunkSize()
+  console.log(`[pace] ${chunkFetched} pages fetched — pausing ${CHUNK_PAUSE_MS / 60000} min before continuing (next chunk: ${pagesUntilPause} pages)...`)
   await sleep(CHUNK_PAUSE_MS)
   console.log('[pace] Resuming after pause')
   // The security-checkpoint session may expire while idle.
@@ -79,8 +87,22 @@ function parseRetryAfter(value) {
   return null
 }
 
+/**
+ * True when the response is Vercel's Security Checkpoint / bot challenge rather
+ * than a real API response. Vercel serves that HTML page with HTTP 429 (or 403)
+ * and an `x-vercel-mitigated: challenge` header when the session needs
+ * re-verification — it is not an API rate limit that waits itself out.
+ */
+function isCheckpointResponse(item) {
+  if (item.json) return false
+  if (item.mitigated === 'challenge') return true
+  if (typeof item.contentType === 'string' && item.contentType.includes('text/html')) return true
+  return item.status === 403 || item.status === 429
+}
+
 function describeFetchFailure(item) {
   if (item.status === 0) return `network error${item.error ? `: ${item.error}` : ''}`
+  if (isCheckpointResponse(item)) return `security checkpoint (HTTP ${item.status})`
   if (item.status === 429) return 'HTTP 429 (rate limited)'
   if (item.ok && !item.json) return 'non-JSON response'
   if (item.ok && item.json && item.json.success === false) return 'API success=false'
@@ -109,6 +131,8 @@ async function fetchBatchWithRetry(page, group, pages) {
             ok: res.ok,
             status: res.status,
             retryAfter: res.headers.get('retry-after'),
+            contentType: res.headers.get('content-type'),
+            mitigated: res.headers.get('x-vercel-mitigated'),
             json,
           }
         } catch (err) {
@@ -127,12 +151,16 @@ async function fetchBatchWithRetry(page, group, pages) {
     const retryPages = []
     let retryReason = ''
     let waitFromHeader = 0
+    let hitCheckpoint = false
+    let hitRateLimit = false
 
     for (const item of fetched) {
       if (item.ok && item.json?.success && Array.isArray(item.json?.data?.results)) {
         dataByPage.set(item.page, item.json.data)
         continue
       }
+      if (isCheckpointResponse(item)) hitCheckpoint = true
+      else if (item.status === 429) hitRateLimit = true
       const reason = describeFetchFailure(item)
       const retryable = item.status === 0 ||
         item.status === 403 ||
@@ -158,15 +186,27 @@ async function fetchBatchWithRetry(page, group, pages) {
 
     const backoff = Math.min(RETRY_BASE_MS * 2 ** (attempt - 1), RETRY_MAX_MS)
     const wait = Math.max(backoff, waitFromHeader) + Math.round(Math.random() * 1000)
-    console.warn(`[${group}] page(s) ${retryPages.join(', ')} failed (${retryReason}); retrying in ${(wait / 1000).toFixed(1)}s (attempt ${attempt + 1}/${MAX_FETCH_ATTEMPTS})`)
-    await sleep(wait)
-    // A 403 / HTML response usually means the checkpoint session expired.
-    if (/non-JSON|HTTP 403/.test(retryReason)) {
+
+    if (hitCheckpoint) {
+      // The Vercel challenge cannot be waited out with the same cookies: the
+      // page has to be reloaded so a fresh session cookie is issued. Do that
+      // first, then retry quickly instead of burning the full backoff.
+      console.warn(`[${group}] page(s) ${retryPages.join(', ')} hit security checkpoint (${retryReason}); refreshing browser session (attempt ${attempt + 1}/${MAX_FETCH_ATTEMPTS})`)
       try {
         await clearCheckpoint(page)
+        await sleep(1500)
       } catch (err) {
-        console.warn(`[${group}] Checkpoint refresh failed: ${err.message}`)
+        console.warn(`[${group}] Checkpoint refresh failed: ${err.message}; backing off ${(wait / 1000).toFixed(1)}s`)
+        await sleep(wait)
       }
+    } else {
+      if (hitRateLimit) {
+        // Real rate limit: be gentler from here on so the challenge is not
+        // triggered again after the session recovers.
+        pagesSincePause = Math.max(pagesSincePause, pagesUntilPause - BATCH_SIZE)
+      }
+      console.warn(`[${group}] page(s) ${retryPages.join(', ')} failed (${retryReason}); retrying in ${(wait / 1000).toFixed(1)}s (attempt ${attempt + 1}/${MAX_FETCH_ATTEMPTS})`)
+      await sleep(wait)
     }
     pending = retryPages
   }
@@ -416,7 +456,17 @@ async function run() {
     const now = new Date().toISOString()
 
     for (const [groupIndex, group] of GROUPS.entries()) {
-      if (groupIndex > 0) await sleep(INTER_GROUP_DELAY_MS)
+      if (groupIndex > 0) {
+        console.log(`[pace] Pausing ${INTER_GROUP_DELAY_MS / 60000} min before fetching ${group}...`)
+        await sleep(INTER_GROUP_DELAY_MS)
+        console.log(`[pace] Resuming with ${group}`)
+        // Never carry a challenged session from the previous group over.
+        try {
+          await clearCheckpoint(page)
+        } catch (err) {
+          console.warn(`[${group}] Checkpoint refresh before group failed: ${err.message}`)
+        }
+      }
       console.log(`\nFetching ${group}...`)
       let totalSynced = 0
       try {
